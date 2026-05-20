@@ -1,4 +1,11 @@
-"""Keccak-256 digest used to derive selectors and topics."""
+"""ABI parsing and Keccak-256 selector derivation.
+
+Python's hashlib exposes SHA3-256, which pads differently from the Keccak-256
+variant used by Ethereum tooling, so the permutation is implemented here.
+"""
+
+import json
+from pathlib import Path
 
 _MASK = (1 << 64) - 1
 _RATE = 136
@@ -68,3 +75,68 @@ def keccak256(data):
             state[lane] ^= int.from_bytes(block[lane * 8:lane * 8 + 8], "little")
         _permute(state)
     return b"".join(state[index].to_bytes(8, "little") for index in range(4))
+
+
+class ExtractorError(ValueError):
+    """Raised when an ABI document cannot be interpreted."""
+
+
+def canonical_type(param):
+    declared = param.get("type")
+    if not isinstance(declared, str) or not declared:
+        raise ExtractorError("parameter is missing a type")
+    if declared.startswith("tuple"):
+        components = param.get("components") or []
+        inner = ",".join(canonical_type(item) for item in components)
+        return "(" + inner + ")" + declared[len("tuple"):]
+    return declared
+
+
+def canonical_signature(entry):
+    name = entry.get("name")
+    if not isinstance(name, str) or not name:
+        raise ExtractorError("entry is missing a name")
+    inputs = entry.get("inputs") or []
+    return name + "(" + ",".join(canonical_type(item) for item in inputs) + ")"
+
+
+def _digest(signature):
+    return "0x" + keccak256(signature.encode("utf-8")).hex()
+
+
+def normalize_abi(document):
+    """Turn a decoded ABI document into selector and topic records."""
+    if isinstance(document, dict):
+        document = document.get("abi")
+    if not isinstance(document, list):
+        raise ExtractorError("ABI must be a JSON array or an object with an 'abi' key")
+    records = []
+    for index, entry in enumerate(document):
+        if not isinstance(entry, dict):
+            raise ExtractorError("entry " + str(index) + " is not an object")
+        kind = entry.get("type", "function")
+        if kind in {"constructor", "fallback", "receive"}:
+            continue
+        if kind not in {"function", "event", "error"}:
+            raise ExtractorError("entry " + str(index) + " has unsupported type " + repr(kind))
+        signature = canonical_signature(entry)
+        digest = _digest(signature)
+        records.append({
+            "kind": kind,
+            "name": entry["name"],
+            "signature": signature,
+            "selector": digest[:10] if kind == "function" else "",
+            "topic": digest if kind == "event" else "",
+            "anonymous": bool(entry.get("anonymous", False)),
+        })
+    return records
+
+
+def load_abi(path):
+    """Read and normalise an ABI file from disk."""
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ExtractorError(str(path) + ": " + exc.msg + " at line " + str(exc.lineno)) from exc
+    return normalize_abi(document)
