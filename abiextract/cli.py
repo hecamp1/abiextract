@@ -17,6 +17,7 @@ def build_parser():
     parser.add_argument("--selectors", action="store_true", help="print function selectors only")
     parser.add_argument("--events", action="store_true", help="print event topics only")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of aligned text")
+    parser.add_argument("--count", action="store_true", help="print the number of selected entries")
     parser.add_argument("--db", metavar="PATH", help="persist results to a SQLite database")
     parser.add_argument("--csv", metavar="PATH", help="write the selected rows to a CSV file")
     return parser
@@ -61,8 +62,10 @@ def main(argv=None):
             connection.close()
     elif args.csv:
         export_csv(selected, args.csv)
+    if args.count:
+        print(str(len(selected)) + " entries")
     if args.json:
         print(json.dumps(selected, indent=2))
-    elif selected:
+    elif selected and not args.count:
         print(render_text(selected))
     return 0
